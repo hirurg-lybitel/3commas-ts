@@ -1,7 +1,7 @@
 {
   "name": "3commas-ts",
-  "version": "1.1.8",
-  "description": "3Commas api wrapper for two type of api keys",
+  "version": "2.0.0",
+  "description": "TypeScript client for the 3Commas V2 REST API",
   "author": "Hirurg-lybitel",
   "license": "MIT",
   "keywords": [
@@ -21,29 +21,32 @@
   "bugs": {
     "url": "https://github.com/hirurg-lybitel/3commas-ts/issues"
   },
-  "packageManager": "yarn@3.4.1",
+  "packageManager": "yarn@4.19.0",
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+  },
+  "files": [
+    "dist"
+  ],
   "dependencies": {
-    "@types/node": "^20.11.20",
-    "axios": "^1.6.7",
-    "qs": "^6.11.2",
-    "typescript": "^5.3.3",
-    "ws": "^8.16.0"
+    "axios": "^1.22.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.23.9",
-    "@babel/preset-env": "^7.23.9",
-    "@babel/preset-typescript": "^7.23.3",
-    "@types/jest": "^29.5.12",
-    "@types/qs": "^6.9.11",
-    "@types/ws": "^8.5.10",
-    "babel-jest": "^29.7.0",
-    "jest": "^29.7.0",
-    "prettier": "^3.2.5",
-    "ts-node": "^10.9.2"
+    "@babel/core": "^8.1.5",
+    "@babel/preset-env": "^8.1.5",
+    "@babel/preset-typescript": "^8.1.5",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "babel-jest": "^30.5.2",
+    "jest": "^30.5.2",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2"
   },
   "scripts": {
     "build": "tsc -p tsconfig.prod.json",
+    "typecheck": "tsc -p tsconfig.dev.json",
     "test": "jest",
+    "test:live": "yarn build && node --env-file-if-exists=.env scripts/live-check.cjs",
     "format": "prettier --write ."
   }
 }

@@ -16,7 +16,7 @@
     "noImplicitAny": true,                            /* Enable error reporting for expressions and declarations with an implied 'any' type. */
     "declaration": true    
   },
-  "exclude": ["node_modules", "src/types", "**/*.test.ts"],
+  "exclude": ["node_modules"],
   "include": [
     "src/**/*.ts",
   ]

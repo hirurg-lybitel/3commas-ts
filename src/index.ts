@@ -1,463 +1,255 @@
-import Axios, { AxiosError, AxiosInstance } from 'axios';
-import qs from 'qs';
-import WebSocket from 'ws';
-import {
+import { createRequest, pathSegment } from './transport';
+import type {
   APIOptions,
-  BotOptionalParams,
-  BotsParams,
-  BotsStatsParams,
-  Channel,
-  CurrencyParams,
-  DealsParams,
-  FundParams,
-  MarketCurrencyParams,
-  SmartTradeHistoryParams,
-  SmartTradeParams,
-  ThreeCommasError,
-  TransferHistoryParams,
-  TransferParams,
-  WebsocketCallback,
-  Convert,
-  Order,
-  ApiKeyType,
-  Asset,
-  Trade,
-  Balance,
-} from './types';
-import { getSignature } from './lib/crypto';
+  HttpMethod,
+  Request,
+  RequestOptions,
+} from './transport';
+import type * as T from './types';
 
-const ENDPOINT = 'https://api.3commas.io';
-const V1 = '/public/api/ver1';
-const V2 = '/public/api/v2';
-const WS = 'wss://ws.3commas.io/websocket';
+export { APIError } from './transport';
+export type {
+  APIOptions,
+  HttpMethod,
+  JsonValue,
+  QueryValue,
+  RequestOptions,
+} from './transport';
+export type * from './types';
 
 export class API {
-  private readonly KEY_TYPE: ApiKeyType;
-  private readonly KEY: string;
-  private readonly SECRETS: string;
-  private readonly errorHandler?: (
-    response: ThreeCommasError,
-    reject: (reason?: any) => void,
-  ) => void | Promise<any>;
-  private axios: AxiosInstance;
-  private ws?: WebSocket;
+  readonly market;
+  readonly profiles;
+  readonly strategies;
+  readonly signalBots;
+  readonly dcaBots;
+  readonly gridBots;
 
-  constructor(options?: APIOptions) {
-    this.KEY = options?.key ?? '';
-    this.KEY_TYPE = options?.apiKeyType ?? 'systemGenerated';
-    this.SECRETS = options?.secrets ?? '';
-    this.errorHandler = options?.errorHandler;
-    this.axios = Axios.create({
-      baseURL: ENDPOINT,
-      timeout: options?.timeout ?? 30000,
-      headers: {
-        APIKEY: this.KEY,
-        ...(options?.forcedMode && { 'Forced-Mode': options?.forcedMode }),
-      },
-    });
-    this.axios.interceptors.request.use(
-      (config) => {
-        let payload = JSON.stringify(config.data) ?? '';
+  readonly #request: Request;
 
-        if (config.method === 'get') {
-          payload = qs.stringify(config.params);
-          config.data = null;
-        }
+  constructor(options: APIOptions) {
+    const request = createRequest(options);
+    this.#request = request;
 
-        const relativeUrl = config.url!.replace(config.baseURL!, '');
-        const signature = this.SECRETS
-          ? getSignature({
-              apiKeyType: this.KEY_TYPE,
-              payload: `${relativeUrl}?${payload}`,
-              secret: this.SECRETS,
-            })
-          : '';
+    this.market = {
+      listExchanges: (): Promise<T.Exchange[]> =>
+        request('GET', '/open_api/exchanges'),
+      listExchangeFamilies: (): Promise<string[]> =>
+        request('GET', '/open_api/exchanges/families'),
+      listMarkets: (query?: T.ExchangeFilter): Promise<T.MarketsByExchange> =>
+        request('GET', '/open_api/markets', { query }),
+    };
 
-        const headers: any = {
-          ...config.headers,
-          signature,
-        };
-        const newConfig = {
-          ...config,
-          headers,
-        };
+    this.profiles = {
+      create: (body: T.CreateProfile): Promise<T.ProfileSaved> =>
+        request('POST', '/open_api/api_profiles/create', { body }),
+      edit: (code: string, body: T.EditProfile): Promise<T.ProfileSaved> =>
+        request('PATCH', `/open_api/api_profiles/${pathSegment(code)}/edit`, {
+          body,
+        }),
+      delete: (code: string): Promise<T.ActionAccepted> =>
+        request('DELETE', `/open_api/api_profiles/${pathSegment(code)}/delete`),
+      list: (query?: T.ProfileQuery): Promise<T.Page<T.ApiProfile>> =>
+        request('GET', '/open_api/api_profiles', { query }),
+    };
 
-        return newConfig;
-      },
-      (error) => {
-        return Promise.reject(error);
-      },
-    );
+    this.strategies = {
+      create: (body: T.CreateStrategy): Promise<T.NewStrategy> =>
+        request('POST', '/open_api/strategies/trade', { body }),
+      get: (id: string): Promise<T.Strategy> =>
+        request('GET', `/open_api/strategies/${pathSegment(id)}`),
+      edit: (id: string, body: T.EditStrategy): Promise<T.ActionAccepted> =>
+        request('PATCH', `/open_api/strategies/${pathSegment(id)}/edit`, {
+          body,
+        }),
+      cancel: (id: string): Promise<T.ActionAccepted> =>
+        request('DELETE', `/open_api/strategies/${pathSegment(id)}/cancel`),
+      closeAtMarket: (id: string): Promise<T.ActionAccepted> =>
+        request(
+          'DELETE',
+          `/open_api/strategies/${pathSegment(id)}/market_close`,
+        ),
+      enterAtMarket: (id: string): Promise<T.ActionAccepted> =>
+        request('PUT', `/open_api/strategies/${pathSegment(id)}/market_enter`),
+      swing: (id: string, body?: T.SwingStrategy): Promise<T.ActionAccepted> =>
+        request('POST', `/open_api/strategies/${pathSegment(id)}/swing`, {
+          body,
+        }),
+      listLive: (query?: T.StrategyQuery): Promise<T.Page<T.Strategy>> =>
+        request('GET', '/open_api/strategies/live', { query }),
+      getScaleData: (id: string): Promise<T.ScaleData> =>
+        request('GET', `/open_api/strategies/${pathSegment(id)}/scale`),
+      listHistory: (query?: T.StrategyQuery): Promise<T.Page<T.Strategy>> =>
+        request('GET', '/open_api/strategies/history', { query }),
+      scale: (id: string, body: T.ScalePosition): Promise<T.ActionAccepted> =>
+        request('POST', `/open_api/strategies/${pathSegment(id)}/scale`, {
+          body,
+        }),
+      listHistoryOrders: (
+        profileStrategyId: string,
+        query?: T.PaginationQuery,
+      ): Promise<T.Page<T.StrategyOrder>> =>
+        request(
+          'GET',
+          `/open_api/strategies/history/orders/${pathSegment(profileStrategyId)}`,
+          { query },
+        ),
+    };
+
+    this.signalBots = {
+      create: (body: T.SaveSignalBot): Promise<T.SignalBotSaved> =>
+        request('POST', '/open_api/signal_bots/create', { body }),
+      edit: (code: string, body: T.SaveSignalBot): Promise<T.SignalBotSaved> =>
+        request('PATCH', `/open_api/signal_bots/${pathSegment(code)}/edit`, {
+          body,
+        }),
+      delete: (code: string): Promise<T.ActionAccepted> =>
+        request('DELETE', `/open_api/signal_bots/${pathSegment(code)}/delete`),
+      get: (code: string): Promise<T.SignalBotDetails> =>
+        request('GET', `/open_api/signal_bots/${pathSegment(code)}`),
+      list: (query?: T.PaginationQuery): Promise<T.Page<T.SignalBot>> =>
+        request('GET', '/open_api/signal_bots', { query }),
+      start: (code: string): Promise<T.SignalBotAction> =>
+        request('POST', `/open_api/signal_bots/${pathSegment(code)}/start`),
+      stop: (code: string, body: T.StopSignalBot): Promise<T.SignalBotAction> =>
+        request('POST', `/open_api/signal_bots/${pathSegment(code)}/stop`, {
+          body,
+        }),
+      closeAllPositions: (code: string): Promise<T.ActionAccepted> =>
+        request('POST', `/open_api/signal_bots/${pathSegment(code)}/close-all`),
+      listLivePositions: (
+        code: string,
+        query?: T.BotPositionQuery,
+      ): Promise<T.BotLivePositions> =>
+        request('GET', `/open_api/signal_bots/${pathSegment(code)}/positions`, {
+          query,
+        }),
+      listPositionHistory: (
+        code: string,
+        query?: T.PaginationQuery,
+      ): Promise<T.Page<T.BotPosition>> =>
+        request(
+          'GET',
+          `/open_api/signal_bots/${pathSegment(code)}/positions/history`,
+          { query },
+        ),
+      listSignalLogs: (
+        code: string,
+        query?: T.BotLogQuery,
+      ): Promise<T.Page<T.SignalLog>> =>
+        request('GET', `/open_api/signal_bots/${pathSegment(code)}/logs`, {
+          query,
+        }),
+      getDailyStats: (
+        code: string,
+        query?: T.BotStatsQuery,
+      ): Promise<T.BotDailyStats> =>
+        request('GET', `/open_api/signal_bots/${pathSegment(code)}/stats`, {
+          query,
+        }),
+      getAlertTemplates: (code: string): Promise<T.SignalBotAlerts> =>
+        request('GET', `/open_api/signal_bots/${pathSegment(code)}/alerts`),
+    };
+
+    this.dcaBots = {
+      create: (body: T.SaveDcaBot): Promise<T.DcaBotSaved> =>
+        request('POST', '/open_api/dca_bots/create', { body }),
+      edit: (code: string, body: T.SaveDcaBot): Promise<T.DcaBotSaved> =>
+        request('PATCH', `/open_api/dca_bots/${pathSegment(code)}/edit`, {
+          body,
+        }),
+      delete: (code: string): Promise<T.ActionAccepted> =>
+        request('DELETE', `/open_api/dca_bots/${pathSegment(code)}/delete`),
+      get: (code: string): Promise<T.DcaBot> =>
+        request('GET', `/open_api/dca_bots/${pathSegment(code)}`),
+      list: (query?: T.BotFilters): Promise<T.Page<T.DcaBot>> =>
+        request('GET', '/open_api/dca_bots', { query }),
+      switchPause: (
+        code: string,
+        body?: T.SwitchDcaBotPause,
+      ): Promise<{ paused: boolean }> =>
+        request(
+          'POST',
+          `/open_api/dca_bots/${pathSegment(code)}/switch-pause`,
+          { body },
+        ),
+      closeAllPositions: (code: string): Promise<T.ActionAccepted> =>
+        request('POST', `/open_api/dca_bots/${pathSegment(code)}/close-all`),
+      listLivePositions: (
+        code: string,
+        query?: T.BotPositionQuery,
+      ): Promise<T.BotLivePositions> =>
+        request('GET', `/open_api/dca_bots/${pathSegment(code)}/positions`, {
+          query,
+        }),
+      listPositionHistory: (
+        code: string,
+        query?: T.PaginationQuery,
+      ): Promise<T.Page<T.BotPosition>> =>
+        request(
+          'GET',
+          `/open_api/dca_bots/${pathSegment(code)}/positions/history`,
+          { query },
+        ),
+    };
+
+    this.gridBots = {
+      create: (body: T.SaveGridBot): Promise<T.GridBotSaved> =>
+        request('POST', '/open_api/grid_bots/create', { body }),
+      edit: (code: string, body: T.SaveGridBot): Promise<T.GridBotSaved> =>
+        request('PATCH', `/open_api/grid_bots/${pathSegment(code)}/edit`, {
+          body,
+        }),
+      delete: (code: string): Promise<T.ActionAccepted> =>
+        request('DELETE', `/open_api/grid_bots/${pathSegment(code)}/delete`),
+      get: (code: string): Promise<T.GridBot> =>
+        request('GET', `/open_api/grid_bots/${pathSegment(code)}`),
+      list: (query?: T.BotFilters): Promise<T.Page<T.GridBot>> =>
+        request('GET', '/open_api/grid_bots', { query }),
+      stop: (
+        code: string,
+        body: T.StopGridBot,
+      ): Promise<{ stopped: boolean }> =>
+        request('POST', `/open_api/grid_bots/${pathSegment(code)}/stop`, {
+          body,
+        }),
+      restart: (code: string): Promise<{ restarted: true }> =>
+        request('POST', `/open_api/grid_bots/${pathSegment(code)}/restart`),
+      closeAllPositions: (code: string): Promise<T.ActionAccepted> =>
+        request('POST', `/open_api/grid_bots/${pathSegment(code)}/close-all`),
+      listLivePositions: (
+        code: string,
+        query?: T.BotPositionQuery,
+      ): Promise<T.BotLivePositions> =>
+        request('GET', `/open_api/grid_bots/${pathSegment(code)}/positions`, {
+          query,
+        }),
+      listPositionHistory: (
+        code: string,
+        query?: T.PaginationQuery,
+      ): Promise<T.Page<T.BotPosition>> =>
+        request(
+          'GET',
+          `/open_api/grid_bots/${pathSegment(code)}/positions/history`,
+          { query },
+        ),
+      listSignalLogs: (
+        code: string,
+        query?: T.BotLogQuery,
+      ): Promise<T.Page<T.SignalLog>> =>
+        request('GET', `/open_api/grid_bots/${pathSegment(code)}/logs`, {
+          query,
+        }),
+      getAlertTemplates: (code: string): Promise<T.GridBotAlerts> =>
+        request('GET', `/open_api/grid_bots/${pathSegment(code)}/alerts`),
+    };
   }
 
-  private request<T = any>(
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
-    version: 1 | 2,
+  customRequest<T = unknown>(
+    method: HttpMethod,
     path: string,
-    payload?: any,
+    options?: RequestOptions,
   ): Promise<T> {
-    return new Promise(async (resolve, reject) => {
-      try {
-        const { data } = await this.axios({
-          method,
-          url: `${ENDPOINT}${version === 1 ? V1 : V2}${path}`,
-          params: method === 'GET' ? payload : undefined,
-          data: method !== 'GET' ? payload : undefined,
-        });
-        resolve(data);
-      } catch (e) {
-        const error = e as AxiosError<ThreeCommasError>;
-        if (error.response?.data && this.errorHandler) {
-          await this.errorHandler(error.response.data, reject);
-        }
-        reject(error.response?.data ?? error);
-      }
-    });
-  }
-
-  async ping() {
-    return await this.request('GET', 1, '/ping');
-  }
-
-  async time() {
-    return await this.request('GET', 1, '/time');
-  }
-
-  async transfer(params: TransferParams) {
-    return await this.request('POST', 1, '/accounts/transfer', params);
-  }
-
-  async getTransferHistory<T = any>(params: TransferHistoryParams) {
-    return await this.request<T>('GET', 1, '/accounts/transfer_history', params);
-  }
-
-  async getTransferData<T = any>() {
-    return await this.request<T>('GET', 1, '/accounts/transfer_data');
-  }
-
-  async addExchangeAccount<T = any>(params: any) {
-    return await this.request<T>('POST', 1, '/accounts/new', params);
-  }
-
-  async editExchangeAccount<T = any>(params: any) {
-    return await this.request<T>('POST', 1, '/accounts/update', params);
-  }
-
-  async getExchange<T = any>() {
-    return await this.request<T>('GET', 1, '/accounts');
-  }
-
-  async getMarketList<T = any>() {
-    return await this.request<T>('GET', 1, '/accounts/market_list');
-  }
-
-  async getMarketPairs<T = any>(params?: any) {
-    return await this.request<T>('GET', 1, '/accounts/market_pairs', params);
-  }
-
-  async getCurrencyRate<T = any>(params: CurrencyParams) {
-    return await this.request<T>('GET', 1, '/accounts/currency_rates', params);
-  }
-
-  async getCurrencyRateWithLeverageData<T = any>(params: MarketCurrencyParams) {
-    return await this.request<T>(
-      'GET',
-      1,
-      '/accounts/currency_rates_with_leverage_data',
-      params,
-    );
-  }
-
-  async getActiveTradeEntities<T = any>(account_id: number | string) {
-    return await this.request<T>(
-      'GET',
-      1,
-      `/accounts/${account_id}/active_trading_entities`,
-    );
-  }
-
-  async sellAllToUSD<T = any>(account_id: number | string) {
-    return await this.request<T>(
-      'POST',
-      1,
-      `/accounts/${account_id}/sell_all_to_usd`,
-    );
-  }
-
-  async sellAllToBTC<T = any>(account_id: number | string) {
-    return await this.request<T>(
-      'POST',
-      1,
-      `/accounts/${account_id}/sell_all_to_btc`,
-    );
-  }
-
-  async getBalanceChartData<T = any>(account_id: number | string, params: any) {
-    return await this.request<T>(
-      'GET',
-      1,
-      `/accounts/${account_id}/balance_chart_data`,
-      params,
-    );
-  }
-
-  async loadBalances<T = any>(account_id: number | string) {
-    return await this.request<T>(
-      'POST',
-      1,
-      `/accounts/${account_id}/load_balances`,
-    );
-  }
-
-  async renameExchangeAccount<T = any>(account_id: number | string, name: string) {
-    return await this.request<T>('POST', 1, `/accounts/${account_id}/rename`, {
-      name,
-    });
-  }
-
-  async removeExchangeAccount<T = any>(account_id: number | string) {
-    return await this.request<T>('POST', 1, `/accounts/${account_id}/remove`);
-  }
-
-  async getPieChartData<T = Balance[]>(account_id: number | string) {
-    return await this.request<T>(
-      'POST',
-      1,
-      `/accounts/${account_id}/pie_chart_data`,
-    );
-  }
-
-  async getAccountTableData<T = Asset[]>(account_id: number | string) {
-    return await this.request<T>(
-      'POST',
-      1,
-      `/accounts/${account_id}/account_table_data`,
-    );
-  }
-
-  async getAccountInfo<T = any>(account_id?: number) {
-    return await this.request<T>('GET', 1, `/accounts/${account_id ?? 'summary'}`);
-  }
-
-  async getLeverageData<T = any>(account_id: number | string, pair: string) {
-    return await this.request<T>(
-      'GET',
-      1,
-      `/accounts/${account_id}/leverage_data`,
-      { pair },
-    );
-  }
-
-  async changeUserMode<T = any>(mode: 'paper' | 'real') {
-    return await this.request<T>('POST', 1, '/users/change_mode', { mode });
-  }
-
-  async getSmartTradeHistory<T = Order[]>(
-    params?: SmartTradeHistoryParams,
-  ){
-    return await this.request<T>('GET', 2, '/smart_trades', params);
-  }
-
-  async smartTrade<T = Order>(params: SmartTradeParams) {
-    return await this.request<T>('POST', 2, '/smart_trades', params);
-  }
-
-  async getSmartTrade<T = Order>(id: number) {
-    return await this.request<T>('GET', 2, `/smart_trades/${id}`);
-  }
-
-  async cancelSmartTrade<T = Order>(id: number) {
-    return await this.request<T>('DELETE', 2, `/smart_trades/${id}`);
-  }
-
-  async updateSmartTrade<T = Order>(id: number, params: any) {
-    return await this.request<T>('PATCH', 2, `/smart_trades/${id}`, params);
-  }
-
-  async averageSmartTrade<T = Order>(id: number, params: FundParams) {
-    return await this.request<T>(
-      'POST',
-      2,
-      `/smart_trades/${id}/add_funds`,
-      params,
-    );
-  }
-
-  async reduceFund<T = Order>(id: number, params: FundParams) {
-    return await this.request<T>(
-      'POST',
-      2,
-      `/smart_trades/${id}/reduce_funds`,
-      params,
-    );
-  }
-
-  async closeSmartTrade<T = Order>(id: number) {
-    return await this.request<T>('POST', 2, `/smart_trades/${id}/close_by_market`);
-  }
-
-  async forceStartSmartTrade<T = Order>(id: number) {
-    return await this.request<T>('POST', 2, `/smart_trades/${id}/force_start`);
-  }
-
-  async forceProcessSmartTrade<T = Order>(id: number) {
-    return await this.request<T>('POST', 2, `/smart_trades/${id}/force_process`);
-  }
-
-  async setNoteSmartTrade<T = Order>(id: number, note: string) {
-    return await this.request<T>('POST', 2, `/smart_trades/${id}/set_note`, {
-      note,
-    });
-  }
-
-  /**
-   * Get the sub trades of a smart trade, including entry and take profit orders.
-   *
-   * @param id smart trade id
-   * @returns SmartTrade Order
-   */
-  async getSubTrade<T = Trade[]>(id: number) {
-    return await this.request<T>('GET', 2, `/smart_trades/${id}/trades`);
-  }
-
-  async closeSubTrade<T>(smartTradeId: number, subTradeId: number) {
-    return await this.request<T>(
-      'POST',
-      2,
-      `/smart_trades/${smartTradeId}/trades/${subTradeId}/close_by_market`,
-    );
-  }
-
-  async cancelSubTrade<T = any>(smartTradeId: number, subTradeId: number) {
-    return await this.request<T>(
-      'DELETE',
-      2,
-      `/smart_trades/${smartTradeId}/trades/${subTradeId}`,
-    );
-  }
-
-  async getBots<T = any>(
-    params: BotsParams = {
-      limit: 50,
-      sort_by: 'created_at',
-      sort_direction: 'desc',
-    },
-  ) {
-    return await this.request<T>('GET', 1, '/bots', params);
-  }
-
-  async getBotsStats<T = any>(params?: BotsStatsParams) {
-    return await this.request<T>('GET', 1, '/bots/stats', params);
-  }
-
-  async getBot<T = any>(id: number, options?: BotOptionalParams) {
-    return await this.request<T>('GET', 1, `/bots/${id}/show`, options);
-  }
-
-  async getDeals<T = any>(
-    params: DealsParams = {
-      limit: 50,
-      order: 'created_at',
-      order_direction: 'desc',
-    },
-  ) {
-    return await this.request<T>('GET', 1, '/deals', params);
-  }
-
-  async getDeal<T = any>(id: number) {
-    return await this.request<T>('GET', 1, `/deals/${id}/show`);
-  }
-
-  async getDealSafetyOrders<T = any>(id: number) {
-    return await this.request<T>('GET', 1, `/deals/${id}/market_orders`);
-  }
-
-  async customRequest<T = any>(
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
-    version: 1 | 2,
-    path: string,
-    payload?: any,
-  ) {
-    return await this.request<T>(method, version, path, payload);
-  }
-
-  // Websocket
-
-  private buildIdentifier(channel: Channel, url: string): string {
-    const idetifier = {
-      channel,
-      users: [
-        {
-          api_key: this.KEY,
-          signature: getSignature({
-            apiKeyType: this.KEY_TYPE,
-            payload: url,
-            secret: this.SECRETS,
-          }),
-        },
-      ],
-    };
-
-    return JSON.stringify(idetifier);
-  }
-
-  private subscribe(
-    channel: Channel,
-    url: string,
-    callback?: WebsocketCallback,
-  ) {
-    const payload = JSON.stringify({
-      identifier: this.buildIdentifier(channel, url),
-      command: 'subscribe',
-    });
-    const setUpWebsocketListener = (callback?: WebsocketCallback) => {
-      if (callback) {
-        this.ws?.on('message', (data: Buffer, isBinary: boolean) => {
-          const message = isBinary ? data : data.toString();
-          callback(message);
-        });
-      }
-      this.ws?.on('close', (code) => {
-        if (code === 1006) {
-          setUpWebsocket(payload);
-        }
-      });
-    };
-    const setUpWebsocket = (payload: string) => {
-      this.ws = new WebSocket(WS);
-      this.ws.onopen = () => this.ws?.send(payload);
-      setUpWebsocketListener(callback);
-    };
-
-    if (!this.ws) {
-      setUpWebsocket(payload);
-    } else {
-      this.ws.send(payload);
-    }
-  }
-
-  subscribeSmartTrade(callback?: (data: WebSocket.Data) => void) {
-    this.subscribe('SmartTradesChannel', '/smart_trades', callback);
-  }
-
-  subscribeDeal(callback?: (data: WebSocket.Data) => void) {
-    this.subscribe('DealsChannel', '/deals', callback);
-  }
-
-  // 3Commas does not support unsubscribe a channel
-  unsubscribe() {
-    if (this.ws) {
-      this.ws.close();
-    }
-  }
-
-  /**
-   * Validate the response order is consistent with the generated type
-   * Or, an error is thrown
-   *
-   * @param order order
-   */
-  validateOrderType(order: Order) {
-    return Convert.toOrder(JSON.stringify(order));
+    return this.#request<T>(method, path, options);
   }
 }
